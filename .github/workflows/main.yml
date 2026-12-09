@@ -1,0 +1,61 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify Automate source exists
+        run: |
+          test -f lib/main.dart || { echo "lib/main.dart missing - repo root me lib/ folder push karo"; exit 1; }
+          grep -q "AutomateApp" lib/main.dart || { echo "lib/main.dart Automate wala nahi hai"; exit 1; }
+          test -f lib/screens/login_screen.dart
+          test -f lib/screens/dashboard_screen.dart
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate Android platform files (keep our code)
+        run: |
+          mkdir -p "$RUNNER_TEMP/backup"
+          cp -r lib "$RUNNER_TEMP/backup/lib"
+          cp pubspec.yaml "$RUNNER_TEMP/backup/pubspec.yaml"
+
+          flutter create . --platforms=android --project-name automate_app --org com.harddeveloper16
+
+          # flutter create overwrites lib/main.dart with the demo counter app - restore ours
+          rm -rf lib test
+          cp -r "$RUNNER_TEMP/backup/lib" lib
+          cp "$RUNNER_TEMP/backup/pubspec.yaml" pubspec.yaml
+
+          sed -i 's/android:label="[^"]*"/android:label="Automate"/' android/app/src/main/AndroidManifest.xml
+          grep -q "AutomateApp" lib/main.dart && echo "Automate code restored OK"
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build release APK
+        run: flutter build apk --release --split-per-abi
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: automate-apk
+          path: build/app/outputs/flutter-apk/*.apk
