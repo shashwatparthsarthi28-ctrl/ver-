@@ -13,13 +13,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Verify Automate source exists
-        run: |
-          test -f lib/main.dart || { echo "lib/main.dart missing - repo root me lib/ folder push karo"; exit 1; }
-          grep -q "AutomateApp" lib/main.dart || { echo "lib/main.dart Automate wala nahi hai"; exit 1; }
-          test -f lib/screens/login_screen.dart
-          test -f lib/screens/dashboard_screen.dart
-
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
@@ -30,32 +23,1476 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          cache: true
+          cache: false
 
-      - name: Generate Android platform files (keep our code)
+      - name: Create Android project
         run: |
-          mkdir -p "$RUNNER_TEMP/backup"
-          cp -r lib "$RUNNER_TEMP/backup/lib"
-          cp pubspec.yaml "$RUNNER_TEMP/backup/pubspec.yaml"
-
+          mkdir -p "$RUNNER_TEMP/proj"
+          cd "$RUNNER_TEMP/proj"
           flutter create . --platforms=android --project-name automate_app --org com.harddeveloper16
-
-          # flutter create overwrites lib/main.dart with the demo counter app - restore ours
-          rm -rf lib test
-          cp -r "$RUNNER_TEMP/backup/lib" lib
-          cp "$RUNNER_TEMP/backup/pubspec.yaml" pubspec.yaml
-
           sed -i 's/android:label="[^"]*"/android:label="Automate"/' android/app/src/main/AndroidManifest.xml
-          grep -q "AutomateApp" lib/main.dart && echo "Automate code restored OK"
+          rm -rf lib test
+
+      - name: Write Automate app source
+        run: |
+          cd "$RUNNER_TEMP/proj"
+          cat > pubspec.yaml <<'AUTOMATE_EOF'
+          name: automate_app
+          description: Automate - Trade. Analyze. Grow.
+          publish_to: "none"
+          version: 1.0.0+1
+
+          environment:
+            sdk: ">=3.4.0 <4.0.0"
+
+          dependencies:
+            flutter:
+              sdk: flutter
+            shared_preferences: ^2.3.2
+
+          dev_dependencies:
+            flutter_test:
+              sdk: flutter
+
+          flutter:
+            uses-material-design: true
+          AUTOMATE_EOF
+          mkdir -p lib
+          cat > lib/main.dart <<'AUTOMATE_EOF'
+          import 'package:flutter/material.dart';
+          import 'package:flutter/services.dart';
+
+          import 'screens/dashboard_screen.dart';
+          import 'screens/login_screen.dart';
+          import 'session.dart';
+          import 'theme.dart';
+
+          Future<void> main() async {
+            WidgetsFlutterBinding.ensureInitialized();
+            SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+              statusBarColor: Colors.transparent,
+              statusBarIconBrightness: Brightness.light,
+              systemNavigationBarColor: AppColors.bg,
+              systemNavigationBarIconBrightness: Brightness.light,
+            ));
+            await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+            await Session.init();
+            runApp(const AutomateApp());
+          }
+
+          class AutomateApp extends StatelessWidget {
+            const AutomateApp({super.key});
+
+            @override
+            Widget build(BuildContext context) {
+              return MaterialApp(
+                title: 'Automate',
+                debugShowCheckedModeBanner: false,
+                theme: buildTheme(),
+                // Auto-login: if a session exists, go straight to the dashboard.
+                home: Session.isLoggedIn ? const DashboardScreen() : const LoginScreen(),
+              );
+            }
+          }
+          AUTOMATE_EOF
+          mkdir -p lib
+          cat > lib/theme.dart <<'AUTOMATE_EOF'
+          import 'package:flutter/material.dart';
+
+          class AppColors {
+            static const bg = Color(0xFF07080B);
+            static const surface = Color(0xFF111319);
+            static const surfaceAlt = Color(0xFF171A22);
+            static const border = Color(0xFF262A35);
+            static const red = Color(0xFFE11D3A);
+            static const redDark = Color(0xFF9E1228);
+            static const green = Color(0xFF22C55E);
+            static const gold = Color(0xFFF5B83D);
+            static const text = Color(0xFFFFFFFF);
+            static const textMuted = Color(0xFF9AA0AE);
+          }
+
+          ThemeData buildTheme() {
+            final base = ThemeData.dark(useMaterial3: true);
+            return base.copyWith(
+              scaffoldBackgroundColor: AppColors.bg,
+              colorScheme: base.colorScheme.copyWith(
+                primary: AppColors.red,
+                surface: AppColors.surface,
+              ),
+              snackBarTheme: SnackBarThemeData(
+                behavior: SnackBarBehavior.floating,
+                backgroundColor: AppColors.surfaceAlt,
+                contentTextStyle: const TextStyle(color: AppColors.text),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              checkboxTheme: CheckboxThemeData(
+                fillColor: WidgetStateProperty.resolveWith(
+                    (s) => s.contains(WidgetState.selected) ? AppColors.red : null),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+              ),
+            );
+          }
+          AUTOMATE_EOF
+          mkdir -p lib
+          cat > lib/session.dart <<'AUTOMATE_EOF'
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          /// Persists the login session. There is intentionally NO auto-logout:
+          /// the user stays signed in until they tap Logout themselves.
+          class Session {
+            static const _kLoggedIn = 'logged_in';
+            static const _kUserId = 'user_id';
+            static const _kEmail = 'email';
+            static const _kRemember = 'remember_me';
+            static const _kAutoTrade = 'auto_trading';
+
+            static late SharedPreferences _p;
+
+            static Future<void> init() async {
+              _p = await SharedPreferences.getInstance();
+            }
+
+            static bool get isLoggedIn => _p.getBool(_kLoggedIn) ?? false;
+            static String get userId => _p.getString(_kUserId) ?? '';
+            static String get email => _p.getString(_kEmail) ?? '';
+            static bool get rememberMe => _p.getBool(_kRemember) ?? true;
+            static bool get autoTrading => _p.getBool(_kAutoTrade) ?? true;
+
+            /// Last used credentials to prefill the login form.
+            static String get savedUserId => rememberMe ? userId : '';
+            static String get savedEmail => rememberMe ? email : '';
+
+            static Future<void> login({
+              required String userId,
+              required String email,
+              required bool remember,
+            }) async {
+              await _p.setBool(_kLoggedIn, true);
+              await _p.setString(_kUserId, userId);
+              await _p.setString(_kEmail, email);
+              await _p.setBool(_kRemember, remember);
+            }
+
+            static Future<void> setAutoTrading(bool v) => _p.setBool(_kAutoTrade, v);
+
+            /// Manual logout only. Keeps userId/email if "Remember me" was ticked.
+            static Future<void> logout() async {
+              await _p.setBool(_kLoggedIn, false);
+              if (!rememberMe) {
+                await _p.remove(_kUserId);
+                await _p.remove(_kEmail);
+              }
+            }
+          }
+          AUTOMATE_EOF
+          mkdir -p lib/widgets
+          cat > lib/widgets/logo.dart <<'AUTOMATE_EOF'
+          import 'dart:math' as math;
+
+          import 'package:flutter/material.dart';
+
+          import '../theme.dart';
+
+          /// Vector recreation of the Automate logo (A + red arrow swoosh) with wordmark.
+          class AutomateLogo extends StatelessWidget {
+            final double size;
+            final bool showTagline;
+            const AutomateLogo({super.key, this.size = 1, this.showTagline = false});
+
+            @override
+            Widget build(BuildContext context) {
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 110 * size,
+                    height: 90 * size,
+                    child: CustomPaint(painter: _MarkPainter()),
+                  ),
+                  SizedBox(height: 2 * size),
+                  Text.rich(
+                    TextSpan(children: [
+                      TextSpan(
+                          text: 'Auto',
+                          style: TextStyle(color: Colors.white, fontSize: 44 * size)),
+                      TextSpan(
+                          text: 'mate',
+                          style: TextStyle(color: AppColors.red, fontSize: 44 * size)),
+                    ]),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontStyle: FontStyle.italic,
+                      letterSpacing: -1,
+                      height: 1.1,
+                    ),
+                  ),
+                  if (showTagline) ...[
+                    SizedBox(height: 6 * size),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(width: 40, height: 1, color: AppColors.border),
+                        const SizedBox(width: 12),
+                        const Text('Trade  •  Analyze  •  Grow',
+                            style: TextStyle(
+                                color: AppColors.textMuted,
+                                fontSize: 15,
+                                letterSpacing: 0.6)),
+                        const SizedBox(width: 12),
+                        Container(width: 40, height: 1, color: AppColors.border),
+                      ],
+                    ),
+                  ],
+                ],
+              );
+            }
+          }
+
+          class _MarkPainter extends CustomPainter {
+            @override
+            void paint(Canvas canvas, Size s) {
+              final w = s.width, h = s.height;
+
+              // Silver "A"
+              final aPaint = Paint()
+                ..shader = const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Colors.white, Color(0xFF9EA3AD)],
+                ).createShader(Rect.fromLTWH(0, 0, w, h));
+              final a = Path()
+                ..moveTo(w * 0.10, h * 0.98)
+                ..lineTo(w * 0.42, h * 0.04)
+                ..lineTo(w * 0.62, h * 0.04)
+                ..lineTo(w * 0.94, h * 0.98)
+                ..lineTo(w * 0.76, h * 0.98)
+                ..lineTo(w * 0.52, h * 0.30)
+                ..lineTo(w * 0.28, h * 0.98)
+                ..close();
+              canvas.drawPath(a, aPaint);
+
+              // Red swoosh
+              final redPaint = Paint()
+                ..shader = const LinearGradient(
+                  colors: [AppColors.redDark, AppColors.red],
+                ).createShader(Rect.fromLTWH(0, 0, w, h));
+              final swoosh = Path()
+                ..moveTo(w * 0.02, h * 0.98)
+                ..quadraticBezierTo(w * 0.40, h * 0.78, w * 0.74, h * 0.34)
+                ..lineTo(w * 0.70, h * 0.50)
+                ..quadraticBezierTo(w * 0.40, h * 0.88, w * 0.02, h * 0.98)
+                ..close();
+              canvas.drawPath(swoosh, redPaint);
+
+              // Arrow head
+              final tip = Offset(w * 0.98, h * 0.20);
+              final head = Path()
+                ..moveTo(tip.dx, tip.dy)
+                ..lineTo(w * 0.68, h * 0.26)
+                ..lineTo(w * 0.78, h * 0.36)
+                ..lineTo(w * 0.80, h * 0.50)
+                ..close();
+              canvas.drawPath(head, redPaint);
+              // Tiny shine
+              canvas.drawCircle(
+                Offset(w * 0.5, h * 0.55),
+                math.min(w, h) * 0.0,
+                Paint(),
+              );
+            }
+
+            @override
+            bool shouldRepaint(covariant CustomPainter old) => false;
+          }
+          AUTOMATE_EOF
+          mkdir -p lib/widgets
+          cat > lib/widgets/common.dart <<'AUTOMATE_EOF'
+          import 'dart:math' as math;
+
+          import 'package:flutter/material.dart';
+
+          import '../theme.dart';
+
+          /// Subtle dotted "world map" style backdrop + dark waves used on all screens.
+          class AppBackground extends StatelessWidget {
+            final Widget child;
+            const AppBackground({super.key, required this.child});
+
+            @override
+            Widget build(BuildContext context) {
+              return Stack(
+                children: [
+                  const Positioned.fill(child: ColoredBox(color: AppColors.bg)),
+                  const Positioned.fill(child: CustomPaint(painter: _DotsPainter())),
+                  Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            AppColors.bg.withValues(alpha: 0.2),
+                            AppColors.bg.withValues(alpha: 0.92),
+                            AppColors.bg,
+                          ],
+                          stops: const [0, 0.45, 1],
+                        ),
+                      ),
+                    ),
+                  ),
+                  child,
+                ],
+              );
+            }
+          }
+
+          class _DotsPainter extends CustomPainter {
+            const _DotsPainter();
+
+            @override
+            void paint(Canvas canvas, Size size) {
+              final p = Paint()..color = const Color(0xFF3A3F4B).withValues(alpha: 0.35);
+              const gap = 9.0;
+              final rows = (size.height * 0.32 / gap).floor();
+              final cols = (size.width / gap).floor();
+              for (var r = 0; r < rows; r++) {
+                for (var c = 0; c < cols; c++) {
+                  // Pseudo-continents via layered sine noise.
+                  final x = c / cols, y = r / rows;
+                  final v = math.sin(x * 9 + 1) * math.cos(y * 6 + x * 3) +
+                      math.sin(x * 17) * 0.35;
+                  if (v > 0.15) canvas.drawCircle(Offset(c * gap, r * gap), 1.4, p);
+                }
+              }
+            }
+
+            @override
+            bool shouldRepaint(covariant CustomPainter old) => false;
+          }
+
+          class GlassCard extends StatelessWidget {
+            final Widget child;
+            final EdgeInsetsGeometry padding;
+            final Color? borderColor;
+            final Color? color;
+            const GlassCard({
+              super.key,
+              required this.child,
+              this.padding = const EdgeInsets.all(16),
+              this.borderColor,
+              this.color,
+            });
+
+            @override
+            Widget build(BuildContext context) {
+              return Container(
+                padding: padding,
+                decoration: BoxDecoration(
+                  color: color ?? AppColors.surface.withValues(alpha: 0.92),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: borderColor ?? AppColors.border),
+                ),
+                child: child,
+              );
+            }
+          }
+          AUTOMATE_EOF
+          mkdir -p lib/screens
+          cat > lib/screens/login_screen.dart <<'AUTOMATE_EOF'
+          import 'package:flutter/material.dart';
+
+          import '../session.dart';
+          import '../theme.dart';
+          import '../widgets/common.dart';
+          import '../widgets/logo.dart';
+          import 'dashboard_screen.dart';
+
+          class LoginScreen extends StatefulWidget {
+            const LoginScreen({super.key});
+
+            @override
+            State<LoginScreen> createState() => _LoginScreenState();
+          }
+
+          class _LoginScreenState extends State<LoginScreen> {
+            final _form = GlobalKey<FormState>();
+            late final TextEditingController _userId =
+                TextEditingController(text: Session.savedUserId);
+            late final TextEditingController _email =
+                TextEditingController(text: Session.savedEmail);
+            final _password = TextEditingController();
+
+            bool _obscure = true;
+            bool _remember = true;
+            bool _loading = false;
+
+            @override
+            void dispose() {
+              _userId.dispose();
+              _email.dispose();
+              _password.dispose();
+              super.dispose();
+            }
+
+            Future<void> _login() async {
+              FocusScope.of(context).unfocus();
+              if (!_form.currentState!.validate()) return;
+              setState(() => _loading = true);
+              await Future<void>.delayed(const Duration(milliseconds: 900));
+              await Session.login(
+                userId: _userId.text.trim(),
+                email: _email.text.trim(),
+                remember: _remember,
+              );
+              if (!mounted) return;
+              Navigator.of(context).pushReplacement(PageRouteBuilder(
+                transitionDuration: const Duration(milliseconds: 450),
+                pageBuilder: (_, __, ___) => const DashboardScreen(),
+                transitionsBuilder: (_, a, __, child) =>
+                    FadeTransition(opacity: a, child: child),
+              ));
+            }
+
+            void _toast(String msg) => ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(SnackBar(content: Text(msg)));
+
+            InputDecoration _dec(String hint, IconData icon, {Widget? suffix}) {
+              OutlineInputBorder b(Color c) => OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    borderSide: BorderSide(color: c),
+                  );
+              return InputDecoration(
+                hintText: hint,
+                hintStyle: const TextStyle(color: AppColors.textMuted, fontSize: 17),
+                prefixIcon: Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    const SizedBox(width: 10),
+                    Icon(icon, color: const Color(0xFFD7DAE0), size: 26),
+                    const SizedBox(width: 14),
+                    Container(width: 1, height: 26, color: AppColors.border),
+                    const SizedBox(width: 6),
+                  ]),
+                ),
+                prefixIconConstraints: const BoxConstraints(minWidth: 0, minHeight: 0),
+                suffixIcon: suffix,
+                filled: true,
+                fillColor: AppColors.surfaceAlt.withValues(alpha: 0.6),
+                contentPadding: const EdgeInsets.symmetric(vertical: 20, horizontal: 12),
+                enabledBorder: b(AppColors.border),
+                focusedBorder: b(AppColors.red),
+                errorBorder: b(AppColors.red.withValues(alpha: 0.7)),
+                focusedErrorBorder: b(AppColors.red),
+                errorStyle: const TextStyle(color: Color(0xFFFF6B80)),
+              );
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                body: AppBackground(
+                  child: SafeArea(
+                    child: Center(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 460),
+                          child: Column(
+                            children: [
+                              const AutomateLogo(showTagline: true),
+                              const SizedBox(height: 28),
+                              GlassCard(
+                                padding: const EdgeInsets.fromLTRB(16, 22, 16, 18),
+                                child: Form(
+                                  key: _form,
+                                  child: Column(
+                                    children: [
+                                      const Text('Welcome Back',
+                                          style: TextStyle(
+                                              fontSize: 30, fontWeight: FontWeight.w800)),
+                                      const SizedBox(height: 6),
+                                      Text.rich(
+                                        const TextSpan(children: [
+                                          TextSpan(text: 'Login to your '),
+                                          TextSpan(
+                                              text: 'Automate',
+                                              style: TextStyle(
+                                                  color: AppColors.red,
+                                                  fontWeight: FontWeight.w700)),
+                                          TextSpan(text: ' account'),
+                                        ]),
+                                        style: TextStyle(
+                                            color: AppColors.text.withValues(alpha: 0.75),
+                                            fontSize: 18),
+                                      ),
+                                      const SizedBox(height: 22),
+                                      TextFormField(
+                                        controller: _userId,
+                                        textInputAction: TextInputAction.next,
+                                        autocorrect: false,
+                                        decoration: _dec('User ID', Icons.person),
+                                        validator: (v) {
+                                          final t = (v ?? '').trim();
+                                          if (t.isEmpty) return 'User ID daalna zaroori hai';
+                                          if (t.length < 3) return 'Kam se kam 3 characters';
+                                          return null;
+                                        },
+                                      ),
+                                      const SizedBox(height: 14),
+                                      TextFormField(
+                                        controller: _email,
+                                        keyboardType: TextInputType.emailAddress,
+                                        textInputAction: TextInputAction.next,
+                                        autocorrect: false,
+                                        decoration: _dec('Email Address', Icons.mail),
+                                        validator: (v) {
+                                          final t = (v ?? '').trim();
+                                          if (t.isEmpty) return 'Email daalna zaroori hai';
+                                          final ok = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                                              .hasMatch(t);
+                                          return ok ? null : 'Valid email daalein';
+                                        },
+                                      ),
+                                      const SizedBox(height: 14),
+                                      TextFormField(
+                                        controller: _password,
+                                        obscureText: _obscure,
+                                        textInputAction: TextInputAction.done,
+                                        onFieldSubmitted: (_) => _login(),
+                                        decoration: _dec(
+                                          'Password',
+                                          Icons.lock,
+                                          suffix: IconButton(
+                                            onPressed: () =>
+                                                setState(() => _obscure = !_obscure),
+                                            icon: Icon(
+                                              _obscure
+                                                  ? Icons.visibility_off_outlined
+                                                  : Icons.visibility_outlined,
+                                              color: const Color(0xFFD7DAE0),
+                                            ),
+                                          ),
+                                        ),
+                                        validator: (v) {
+                                          if ((v ?? '').isEmpty) {
+                                            return 'Password daalna zaroori hai';
+                                          }
+                                          if (v!.length < 6) return 'Kam se kam 6 characters';
+                                          return null;
+                                        },
+                                      ),
+                                      const SizedBox(height: 10),
+                                      Row(
+                                        children: [
+                                          InkWell(
+                                            borderRadius: BorderRadius.circular(8),
+                                            onTap: () =>
+                                                setState(() => _remember = !_remember),
+                                            child: Row(children: [
+                                              Checkbox(
+                                                value: _remember,
+                                                onChanged: (v) =>
+                                                    setState(() => _remember = v ?? true),
+                                              ),
+                                              const Text('Remember Me',
+                                                  style: TextStyle(
+                                                      color: Color(0xFFD7DAE0),
+                                                      fontSize: 16)),
+                                            ]),
+                                          ),
+                                          const Spacer(),
+                                          TextButton(
+                                            onPressed: () =>
+                                                _toast('Password reset jaldi aayega'),
+                                            child: const Text('Forgot Password?',
+                                                style: TextStyle(
+                                                    color: AppColors.textMuted,
+                                                    fontSize: 15)),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 8),
+                                      _LoginButton(loading: _loading, onTap: _login),
+                                      const SizedBox(height: 18),
+                                      Row(children: [
+                                        const Expanded(
+                                            child: Divider(color: AppColors.border)),
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.symmetric(horizontal: 14),
+                                          child: Text('or login with',
+                                              style: TextStyle(
+                                                  color: AppColors.text
+                                                      .withValues(alpha: 0.7))),
+                                        ),
+                                        const Expanded(
+                                            child: Divider(color: AppColors.border)),
+                                      ]),
+                                      const SizedBox(height: 16),
+                                      Row(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        children: [
+                                          _Social(
+                                            onTap: () => _toast('Google login jaldi aayega'),
+                                            child: const Text('G',
+                                                style: TextStyle(
+                                                    color: Color(0xFF4285F4),
+                                                    fontSize: 28,
+                                                    fontWeight: FontWeight.w900)),
+                                          ),
+                                          const SizedBox(width: 22),
+                                          _Social(
+                                            onTap: () =>
+                                                _toast('Telegram login jaldi aayega'),
+                                            child: const Icon(Icons.send,
+                                                color: Color(0xFF2AABEE), size: 26),
+                                          ),
+                                          const SizedBox(width: 22),
+                                          _Social(
+                                            onTap: () => _toast('Apple login jaldi aayega'),
+                                            child: const Icon(Icons.apple,
+                                                color: Colors.white, size: 30),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 16),
+                                      Row(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        children: [
+                                          Text("Don't have an account?  ",
+                                              style: TextStyle(
+                                                  color: AppColors.text
+                                                      .withValues(alpha: 0.75),
+                                                  fontSize: 16)),
+                                          GestureDetector(
+                                            onTap: () => _toast('Registration jaldi aayega'),
+                                            child: const Text('Register Now',
+                                                style: TextStyle(
+                                                    color: AppColors.red,
+                                                    fontSize: 16,
+                                                    fontWeight: FontWeight.w700)),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 22),
+                              const Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(Icons.verified_user_outlined,
+                                      color: AppColors.textMuted, size: 26),
+                                  SizedBox(width: 10),
+                                  Text('Secure & Encrypted',
+                                      style: TextStyle(color: AppColors.textMuted)),
+                                ],
+                              ),
+                              const SizedBox(height: 14),
+                              const _MadeBy(),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
+          }
+
+          class _MadeBy extends StatelessWidget {
+            const _MadeBy();
+            @override
+            Widget build(BuildContext context) => const Text.rich(
+                  TextSpan(children: [
+                    TextSpan(text: 'Made by '),
+                    TextSpan(
+                        text: 'HardDeveloper16',
+                        style: TextStyle(
+                            color: AppColors.red, fontWeight: FontWeight.w600)),
+                  ]),
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 15),
+                );
+          }
+
+          class _LoginButton extends StatelessWidget {
+            final bool loading;
+            final VoidCallback onTap;
+            const _LoginButton({required this.loading, required this.onTap});
+
+            @override
+            Widget build(BuildContext context) {
+              return GestureDetector(
+                onTap: loading ? null : onTap,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  height: 58,
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(18),
+                    gradient: const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0xFFD42040), Color(0xFF9E1228)],
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                          color: AppColors.red.withValues(alpha: 0.35),
+                          blurRadius: 18,
+                          offset: const Offset(0, 6)),
+                    ],
+                  ),
+                  alignment: Alignment.center,
+                  child: loading
+                      ? const SizedBox(
+                          width: 26,
+                          height: 26,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 3, color: Colors.white))
+                      : const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text('Login',
+                                style: TextStyle(
+                                    fontSize: 22, fontWeight: FontWeight.w800)),
+                            SizedBox(width: 12),
+                            Icon(Icons.arrow_forward, size: 26),
+                          ],
+                        ),
+                ),
+              );
+            }
+          }
+
+          class _Social extends StatelessWidget {
+            final Widget child;
+            final VoidCallback onTap;
+            const _Social({required this.child, required this.onTap});
+
+            @override
+            Widget build(BuildContext context) {
+              return InkWell(
+                customBorder: const CircleBorder(),
+                onTap: onTap,
+                child: Container(
+                  width: 66,
+                  height: 66,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: AppColors.surfaceAlt,
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: child,
+                ),
+              );
+            }
+          }
+          AUTOMATE_EOF
+          mkdir -p lib/screens
+          cat > lib/screens/dashboard_screen.dart <<'AUTOMATE_EOF'
+          import 'package:flutter/material.dart';
+          import 'package:flutter/services.dart';
+
+          import '../session.dart';
+          import '../theme.dart';
+          import '../widgets/common.dart';
+          import '../widgets/logo.dart';
+          import 'login_screen.dart';
+
+          class DashboardScreen extends StatefulWidget {
+            const DashboardScreen({super.key});
+
+            @override
+            State<DashboardScreen> createState() => _DashboardScreenState();
+          }
+
+          class _DashboardScreenState extends State<DashboardScreen> {
+            final _scaffoldKey = GlobalKey<ScaffoldState>();
+            int _tab = 0;
+
+            Future<void> _logout() async {
+              final ok = await showDialog<bool>(
+                context: context,
+                builder: (c) => AlertDialog(
+                  backgroundColor: AppColors.surface,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                  title: const Text('Logout'),
+                  content: const Text('Kya aap logout karna chahte hain?'),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(c, false),
+                        child: const Text('Cancel')),
+                    TextButton(
+                        onPressed: () => Navigator.pop(c, true),
+                        child: const Text('Logout',
+                            style: TextStyle(color: AppColors.red))),
+                  ],
+                ),
+              );
+              if (ok != true) return;
+              await Session.logout();
+              if (!mounted) return;
+              Navigator.of(context).pushAndRemoveUntil(
+                MaterialPageRoute(builder: (_) => const LoginScreen()),
+                (_) => false,
+              );
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final pages = <Widget>[
+                const _HomeTab(),
+                const _PlaceholderTab(
+                    icon: Icons.bar_chart_rounded,
+                    title: 'Analytics',
+                    subtitle: 'Market analysis aur performance reports yahan dikhenge.'),
+                _SettingsTab(onLogout: _logout),
+                const _PlaceholderTab(
+                    icon: Icons.help_outline_rounded,
+                    title: 'Help & Support',
+                    subtitle: 'Madad chahiye? Support jaldi yahan available hoga.'),
+              ];
+
+              return Scaffold(
+                key: _scaffoldKey,
+                drawer: _AppDrawer(onLogout: _logout),
+                body: AppBackground(
+                  child: SafeArea(
+                    bottom: false,
+                    child: Column(
+                      children: [
+                        _TopBar(onMenu: () => _scaffoldKey.currentState?.openDrawer()),
+                        Expanded(
+                          child: IndexedStack(index: _tab, children: pages),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                bottomNavigationBar: _BottomBar(
+                  index: _tab,
+                  onChanged: (i) => setState(() => _tab = i),
+                ),
+              );
+            }
+          }
+
+          // ───────────────────────── Top bar ─────────────────────────
+
+          class _TopBar extends StatelessWidget {
+            final VoidCallback onMenu;
+            const _TopBar({required this.onMenu});
+
+            @override
+            Widget build(BuildContext context) {
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Row(
+                  children: [
+                    _SquareBtn(icon: Icons.menu, onTap: onMenu),
+                    const Expanded(child: Center(child: AutomateLogo(size: 0.62))),
+                    _SquareBtn(
+                      icon: Icons.notifications_none_rounded,
+                      onTap: () => ScaffoldMessenger.of(context)
+                        ..hideCurrentSnackBar()
+                        ..showSnackBar(
+                            const SnackBar(content: Text('Koi nayi notification nahi'))),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+
+          class _SquareBtn extends StatelessWidget {
+            final IconData icon;
+            final VoidCallback onTap;
+            const _SquareBtn({required this.icon, required this.onTap});
+
+            @override
+            Widget build(BuildContext context) => InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: onTap,
+                  child: Container(
+                    width: 50,
+                    height: 50,
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceAlt,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: Icon(icon, size: 28),
+                  ),
+                );
+          }
+
+          // ───────────────────────── Home tab ─────────────────────────
+
+          class _HomeTab extends StatefulWidget {
+            const _HomeTab();
+
+            @override
+            State<_HomeTab> createState() => _HomeTabState();
+          }
+
+          class _HomeTabState extends State<_HomeTab> {
+            bool _auto = Session.autoTrading;
+
+            /// Deterministic masked connector token derived from the User ID.
+            String get _connector {
+              var h = 5381;
+              for (final c in Session.userId.codeUnits) {
+                h = ((h * 33) ^ c) & 0x7fffffff;
+              }
+              String hex(int seed, int len) {
+                var x = seed;
+                final b = StringBuffer();
+                for (var i = 0; i < len; i++) {
+                  x = (x * 1103515245 + 12345) & 0x7fffffff;
+                  b.write((x >> 8 & 0xF).toRadixString(16));
+                }
+                return b.toString();
+              }
+
+              return 'ct_${hex(h, 12)}******${hex(h ^ 0x5a5a, 4)}';
+            }
+
+            void _copy() {
+              Clipboard.setData(ClipboardData(text: _connector));
+              ScaffoldMessenger.of(context)
+                ..hideCurrentSnackBar()
+                ..showSnackBar(const SnackBar(content: Text('Connector copy ho gaya')));
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return ListView(
+                padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
+                children: [
+                  // User ID
+                  GlassCard(
+                    padding: const EdgeInsets.all(14),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 82,
+                          height: 82,
+                          decoration: const BoxDecoration(
+                              shape: BoxShape.circle, color: AppColors.surfaceAlt),
+                          child: const Icon(Icons.person,
+                              size: 46, color: Color(0xFFD7DAE0)),
+                        ),
+                        const SizedBox(width: 14),
+                        Container(width: 1, height: 64, color: AppColors.border),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('User ID',
+                                  style: TextStyle(
+                                      color: AppColors.textMuted, fontSize: 17)),
+                              const SizedBox(height: 4),
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      Session.userId,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          fontSize: 23, fontWeight: FontWeight.w800),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  const Icon(Icons.verified,
+                                      color: AppColors.green, size: 24),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // Connector
+                  GlassCard(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              width: 64,
+                              height: 64,
+                              decoration: BoxDecoration(
+                                  color: AppColors.surfaceAlt,
+                                  borderRadius: BorderRadius.circular(16)),
+                              child: const Icon(Icons.link,
+                                  size: 34, color: Color(0xFFD7DAE0)),
+                            ),
+                            const SizedBox(width: 16),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text('Connector',
+                                      style: TextStyle(
+                                          color: AppColors.textMuted, fontSize: 17)),
+                                  const SizedBox(height: 4),
+                                  FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: Text(_connector,
+                                        style: const TextStyle(
+                                            fontSize: 21, letterSpacing: 0.3)),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(14),
+                              onTap: _copy,
+                              child: Container(
+                                width: 52,
+                                height: 52,
+                                decoration: BoxDecoration(
+                                    color: AppColors.surfaceAlt,
+                                    borderRadius: BorderRadius.circular(14)),
+                                child: const Icon(Icons.copy_rounded, size: 26),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Container(
+                          height: 54,
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: AppColors.green.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(14),
+                            border:
+                                Border.all(color: AppColors.green.withValues(alpha: 0.45)),
+                          ),
+                          child: const Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.circle, color: AppColors.green, size: 14),
+                              SizedBox(width: 12),
+                              Text('Connected',
+                                  style: TextStyle(
+                                      color: AppColors.green,
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w600)),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // Autotrading
+                  GlassCard(
+                    padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
+                    child: Column(
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.smart_toy_outlined,
+                                size: 58, color: Color(0xFFE3E6EC)),
+                            const SizedBox(width: 18),
+                            const Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('Autotrading',
+                                      style: TextStyle(
+                                          fontSize: 26, fontWeight: FontWeight.w800)),
+                                  SizedBox(height: 2),
+                                  Text('Let the bot trade for you',
+                                      style: TextStyle(
+                                          color: AppColors.textMuted, fontSize: 17)),
+                                ],
+                              ),
+                            ),
+                            Transform.scale(
+                              scale: 1.2,
+                              child: Switch(
+                                value: _auto,
+                                activeThumbColor: Colors.white,
+                                activeTrackColor: AppColors.red,
+                                inactiveTrackColor: AppColors.surfaceAlt,
+                                inactiveThumbColor: AppColors.textMuted,
+                                onChanged: (v) {
+                                  setState(() => _auto = v);
+                                  Session.setAutoTrading(v);
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        const Divider(color: AppColors.border, height: 1),
+                        const SizedBox(height: 14),
+                        Row(
+                          children: [
+                            _Feature(
+                                icon: Icons.signal_cellular_alt_rounded,
+                                label: 'Auto Analyze',
+                                on: _auto),
+                            const SizedBox(width: 10),
+                            _Feature(
+                                icon: Icons.bolt_rounded, label: 'Auto Trade', on: _auto),
+                            const SizedBox(width: 10),
+                            _Feature(
+                                icon: Icons.shield_outlined,
+                                label: 'Risk Control',
+                                on: _auto),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // Status
+                  GlassCard(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.workspace_premium,
+                            color: AppColors.gold, size: 44),
+                        const SizedBox(width: 16),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Account Status',
+                                  style: TextStyle(
+                                      color: AppColors.textMuted, fontSize: 16)),
+                              SizedBox(height: 2),
+                              Text('Active',
+                                  style: TextStyle(
+                                      color: AppColors.green,
+                                      fontSize: 30,
+                                      fontWeight: FontWeight.w800)),
+                            ],
+                          ),
+                        ),
+                        Container(width: 1, height: 56, color: AppColors.border),
+                        const SizedBox(width: 18),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Plan',
+                                  style: TextStyle(
+                                      color: AppColors.textMuted, fontSize: 16)),
+                              SizedBox(height: 2),
+                              Row(children: [
+                                Text('Pro',
+                                    style: TextStyle(
+                                        color: AppColors.red,
+                                        fontSize: 30,
+                                        fontWeight: FontWeight.w800)),
+                                SizedBox(width: 8),
+                                Icon(Icons.workspace_premium,
+                                    color: AppColors.gold, size: 26),
+                              ]),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  const Center(
+                    child: Text.rich(
+                      TextSpan(children: [
+                        TextSpan(text: 'Made by '),
+                        TextSpan(
+                            text: 'HardDeveloper16',
+                            style: TextStyle(
+                                color: AppColors.red, fontWeight: FontWeight.w600)),
+                      ]),
+                      style: TextStyle(color: AppColors.textMuted, fontSize: 16),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+              );
+            }
+          }
+
+          class _Feature extends StatelessWidget {
+            final IconData icon;
+            final String label;
+            final bool on;
+            const _Feature({required this.icon, required this.label, required this.on});
+
+            @override
+            Widget build(BuildContext context) {
+              return Expanded(
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 250),
+                  opacity: on ? 1 : 0.45,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceAlt,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: Column(
+                      children: [
+                        Icon(icon, size: 30, color: const Color(0xFFE3E6EC)),
+                        const SizedBox(height: 8),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(label,
+                              style: const TextStyle(
+                                  fontSize: 15, color: Color(0xFFD7DAE0))),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }
+          }
+
+          // ───────────────────────── Other tabs ─────────────────────────
+
+          class _PlaceholderTab extends StatelessWidget {
+            final IconData icon;
+            final String title;
+            final String subtitle;
+            const _PlaceholderTab(
+                {required this.icon, required this.title, required this.subtitle});
+
+            @override
+            Widget build(BuildContext context) {
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 96,
+                        height: 96,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: AppColors.surfaceAlt,
+                          border: Border.all(color: AppColors.border),
+                        ),
+                        child: Icon(icon, size: 48, color: AppColors.red),
+                      ),
+                      const SizedBox(height: 20),
+                      Text(title,
+                          style:
+                              const TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
+                      const SizedBox(height: 8),
+                      Text(subtitle,
+                          textAlign: TextAlign.center,
+                          style:
+                              const TextStyle(color: AppColors.textMuted, fontSize: 16)),
+                    ],
+                  ),
+                ),
+              );
+            }
+          }
+
+          class _SettingsTab extends StatelessWidget {
+            final VoidCallback onLogout;
+            const _SettingsTab({required this.onLogout});
+
+            @override
+            Widget build(BuildContext context) {
+              Widget row(IconData i, String t, String? s) => ListTile(
+                    leading: Icon(i, color: const Color(0xFFD7DAE0)),
+                    title: Text(t),
+                    subtitle: s == null
+                        ? null
+                        : Text(s, style: const TextStyle(color: AppColors.textMuted)),
+                  );
+              return ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(left: 4, bottom: 12, top: 4),
+                    child: Text('Settings',
+                        style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
+                  ),
+                  GlassCard(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Column(
+                      children: [
+                        row(Icons.person_outline, 'User ID', Session.userId),
+                        const Divider(color: AppColors.border, height: 1),
+                        row(Icons.mail_outline, 'Email', Session.email),
+                        const Divider(color: AppColors.border, height: 1),
+                        row(Icons.info_outline, 'App version', '1.0.0'),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  GlassCard(
+                    padding: EdgeInsets.zero,
+                    child: ListTile(
+                      onTap: onLogout,
+                      leading: const Icon(Icons.logout, color: AppColors.red),
+                      title: const Text('Logout',
+                          style: TextStyle(
+                              color: AppColors.red, fontWeight: FontWeight.w700)),
+                      subtitle: const Text('Aap tab tak logged in rahenge jab tak logout na karein',
+                          style: TextStyle(color: AppColors.textMuted)),
+                    ),
+                  ),
+                ],
+              );
+            }
+          }
+
+          // ───────────────────────── Drawer & bottom bar ─────────────────────────
+
+          class _AppDrawer extends StatelessWidget {
+            final VoidCallback onLogout;
+            const _AppDrawer({required this.onLogout});
+
+            @override
+            Widget build(BuildContext context) {
+              return Drawer(
+                backgroundColor: AppColors.surface,
+                child: SafeArea(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(20, 20, 20, 8),
+                        child: AutomateLogo(size: 0.7),
+                      ),
+                      const SizedBox(height: 8),
+                      ListTile(
+                        leading: const CircleAvatar(
+                            backgroundColor: AppColors.surfaceAlt,
+                            child: Icon(Icons.person)),
+                        title: Text(Session.userId,
+                            style: const TextStyle(fontWeight: FontWeight.w700)),
+                        subtitle: Text(Session.email,
+                            style: const TextStyle(color: AppColors.textMuted)),
+                      ),
+                      const Divider(color: AppColors.border),
+                      const Spacer(),
+                      ListTile(
+                        leading: const Icon(Icons.logout, color: AppColors.red),
+                        title: const Text('Logout',
+                            style: TextStyle(color: AppColors.red)),
+                        onTap: () {
+                          Navigator.pop(context);
+                          onLogout();
+                        },
+                      ),
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(20, 4, 20, 16),
+                        child: Text('Made by HardDeveloper16',
+                            style: TextStyle(color: AppColors.textMuted)),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+          }
+
+          class _BottomBar extends StatelessWidget {
+            final int index;
+            final ValueChanged<int> onChanged;
+            const _BottomBar({required this.index, required this.onChanged});
+
+            static const _items = [
+              (Icons.home_rounded, 'Dashboard'),
+              (Icons.bar_chart_rounded, 'Analytics'),
+              (Icons.settings, 'Settings'),
+              (Icons.help_outline_rounded, 'Help'),
+            ];
+
+            @override
+            Widget build(BuildContext context) {
+              return Container(
+                decoration: const BoxDecoration(
+                  color: AppColors.surface,
+                  border: Border(top: BorderSide(color: AppColors.border)),
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < _items.length; i++)
+                          Expanded(
+                            child: InkWell(
+                              onTap: () => onChanged(i),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(_items[i].$1,
+                                      size: 32,
+                                      color: i == index
+                                          ? AppColors.red
+                                          : AppColors.textMuted),
+                                  const SizedBox(height: 4),
+                                  Text(_items[i].$2,
+                                      style: TextStyle(
+                                          fontSize: 14,
+                                          color: i == index
+                                              ? AppColors.red
+                                              : AppColors.textMuted,
+                                          fontWeight: i == index
+                                              ? FontWeight.w700
+                                              : FontWeight.w400)),
+                                  const SizedBox(height: 4),
+                                  AnimatedContainer(
+                                    duration: const Duration(milliseconds: 200),
+                                    height: 3,
+                                    width: i == index ? 70 : 0,
+                                    color: AppColors.red,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }
+          }
+          AUTOMATE_EOF
 
       - name: Install dependencies
-        run: flutter pub get
+        run: |
+          cd "$RUNNER_TEMP/proj"
+          flutter pub get
 
       - name: Build release APK
-        run: flutter build apk --release --split-per-abi
+        run: |
+          cd "$RUNNER_TEMP/proj"
+          flutter build apk --release --split-per-abi
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
           name: automate-apk
-          path: build/app/outputs/flutter-apk/*.apk
+          path: ${{ runner.temp }}/proj/build/app/outputs/flutter-apk/*.apk
